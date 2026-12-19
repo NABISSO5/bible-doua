@@ -22,6 +22,7 @@ button,.btn{cursor:pointer;text-decoration:none;display:inline-block}
 #msg{color:var(--mut);min-height:1.4em}
 #online{margin-top:10px;color:var(--mut);font-size:.9rem;overflow-wrap:anywhere}
 .dot{display:inline-block;width:9px;height:9px;border-radius:50%;background:#2e9e4f;margin-right:6px}
+#quota{margin:-4px 0 12px;color:var(--mut);font-size:.9rem}#quota progress{width:100%;height:10px;accent-color:var(--ink)}
 .pv{margin-top:10px}.pv img,.pv video,.pv iframe{display:block;width:100%;max-height:70vh;border:0;border-radius:6px;background:#000;object-fit:contain}
 .pv iframe{height:70vh;background:#fff}.pv audio{width:100%}
 </style>
@@ -38,6 +39,7 @@ button,.btn{cursor:pointer;text-decoration:none;display:inline-block}
 <nav id="tabs"></nav>
 <div id="tabedit" class="row" hidden><input id="name" maxlength="40" aria-label="Nom de l’onglet"><button id="ren">Renommer</button><button id="rm">Supprimer l’onglet</button></div>
 <div id="addbox" class="row" hidden><button id="add" class="main">Ajouter fichiers, photos, vidéos</button><input id="file" type="file" multiple hidden><button id="addlink">Ajouter un lien</button></div>
+<div id="quota" hidden></div>
 <form id="linkform" class="row" hidden><input id="ltitle" placeholder="Titre" required><input id="lurl" type="url" placeholder="https://…" required><button class="main">Enregistrer le lien</button></form>
 <p id="msg">Chargement…</p>
 <input id="q" type="search" placeholder="Rechercher un titre">
@@ -57,6 +59,13 @@ const say=t=>$('msg').textContent=t;
 const el=(tag,text,cls)=>{const e=document.createElement(tag);if(text)e.textContent=text;if(cls)e.className=cls;return e};
 const fmt=n=>n<1024?n+' o':n<1048576?Math.round(n/1024)+' Ko':(n/1048576).toFixed(1)+' Mo';
 const kind=n=>{const e=(n.split('.').pop()||'').toLowerCase();return /^(jpe?g|png|gif|webp|avif|bmp|heic)$/.test(e)?'img':/^(mp4|webm|mov|m4v|ogv)$/.test(e)?'video':/^(mp3|wav|ogg|m4a|aac)$/.test(e)?'audio':e==='pdf'?'pdf':''};
+const LIMIT=1073741824;
+const usage=()=>docs.reduce((n,d)=>n+(d.path?d.size||0:0),0);
+function drawQuota(){
+  const q=$('quota');q.hidden=!role;if(!role)return;
+  const u=usage(),pr=document.createElement('progress');pr.max=LIMIT;pr.value=Math.min(u,LIMIT);
+  q.replaceChildren(el('div','Espace utilisé : '+fmt(u)+' sur 1 Go ('+Math.round(u*100/LIMIT)+' %)'),pr);
+}
 let chan=null;
 function drawOnline(list){
   const box=$('online');
@@ -90,7 +99,7 @@ async function load(){
   $('login').hidden=!!session;$('q').hidden=!session;$('tabs').hidden=!session;
   $('addbox').hidden=!role;if(!role)$('linkform').hidden=true;$('users').hidden=role!=='admin';
   if(role==='admin')drawUsers(ok(await sb.from('editors').select().order('email')));
-  drawTabs();drawDocs();
+  drawTabs();drawDocs();drawQuota();
 }
 function drawTabs(){
   const b=[{id:'',name:'Tous'},...tabs].map(t=>{const x=el('button',t.name,t.id===cur?'on':'');x.onclick=()=>{cur=t.id;drawTabs();drawDocs()};return x});
@@ -152,15 +161,16 @@ $('add').onclick=()=>$('file').click();
 $('addlink').onclick=()=>{$('linkform').hidden=!$('linkform').hidden};
 $('linkform').onsubmit=e=>{e.preventDefault();let u=$('lurl').value.trim();if(!/^https?:\/\//i.test(u))u='https://'+u;run(async()=>{ok(await sb.from('docs').insert({title:$('ltitle').value.trim(),url:new URL(u).href,tab_id:cur||null}));$('ltitle').value='';$('lurl').value='';$('linkform').hidden=true},'Lien ajouté.')};
 $('file').onchange=async()=>{
-  const failed=[];$('add').disabled=true;
+  const failed=[];let used=usage();$('add').disabled=true;
   for(const f of [...$('file').files]){
     say('Ajout de '+f.name+'…');
     try{
       if(f.size>50*1048576)throw new Error('fichier de plus de 50 Mo');
+      if(used+f.size>LIMIT)throw new Error('espace de 1 Go presque plein');
       const ext=f.name.includes('.')?'.'+f.name.split('.').pop().toLowerCase().replace(/[^a-z0-9]/g,''):'';
       const path=crypto.randomUUID()+ext;
       ok(await sb.storage.from('docs').upload(path,f));
-      ok(await sb.from('docs').insert({title:f.name,path,size:f.size,tab_id:cur||null}));
+      ok(await sb.from('docs').insert({title:f.name,path,size:f.size,tab_id:cur||null}));used+=f.size;
     }catch(e){failed.push(f.name+' : '+e.message)}
   }
   $('file').value='';$('add').disabled=false;
