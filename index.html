@@ -29,19 +29,39 @@ button,.btn{cursor:pointer;text-decoration:none;display:inline-block}
 fieldset{border:1px solid var(--line);border-radius:6px;margin:0 0 12px;padding:8px 12px}legend{color:var(--mut);font-size:.9rem}
 .trow{display:flex;flex-wrap:wrap;align-items:center;justify-content:space-between;gap:6px;margin:6px 0}
 .trow label{display:inline-flex;align-items:center;gap:8px}.trow input{width:20px;height:20px;padding:0}
+.hb{display:flex;gap:8px}#chatbtn{position:relative}
+#badge{position:absolute;top:-7px;right:-7px;background:#d93025;color:#fff;border-radius:10px;font-size:.7rem;line-height:1;padding:3px 6px}
+#chat{background:var(--card);border:1px solid var(--line);border-radius:8px;padding:12px;margin-top:12px}#chat .on{background:var(--ink);color:var(--on)}
+#conv{width:100%;margin:8px 0}
+#msgs{height:42vh;overflow-y:auto;display:flex;flex-direction:column;gap:6px;margin-bottom:8px}
+.m{max-width:85%;padding:7px 10px;border-radius:10px;background:var(--bg);overflow-wrap:anywhere;align-self:flex-start}
+.m.me{align-self:flex-end;background:var(--ink);color:var(--on)}.m small{display:block;opacity:.7;font-size:.7rem}
+.act{padding:8px 0;border-bottom:1px solid var(--line);overflow-wrap:anywhere}.act small{display:block;color:var(--mut)}
+#actview{max-height:50vh;overflow-y:auto}
+#toast{position:fixed;left:12px;right:12px;top:calc(env(safe-area-inset-top,0px) + 10px);z-index:9;background:var(--ink);color:var(--on);padding:10px 14px;border-radius:8px;box-shadow:0 4px 14px rgba(0,0,0,.3);cursor:pointer;overflow-wrap:anywhere}
 .pv{margin-top:10px}.pv img,.pv video,.pv iframe{display:block;width:100%;max-height:70vh;border:0;border-radius:6px;background:#000;object-fit:contain}
 .pv iframe{height:70vh;background:#fff}.pv audio{width:100%}
 </style>
 </head>
 <body>
 <main>
-<header><h1>LA BIBLE de DOUA</h1><button id="log">Connexion</button></header>
+<header><h1>LA BIBLE de DOUA</h1><div class="hb"><button id="chatbtn" hidden aria-label="Messages et activité">💬<span id="badge" hidden></span></button><button id="log">Connexion</button></div></header>
 <form id="login" class="row" hidden>
   <input id="email" type="email" placeholder="Adresse e-mail" required autocomplete="username">
   <input id="pass" type="password" placeholder="Mot de passe" required autocomplete="current-password">
   <button class="main">Se connecter</button>
 </form>
 <div id="online" hidden></div>
+<section id="chat" hidden>
+  <div class="row"><button id="mode-chat" class="on">Messages</button><button id="mode-act">Activité</button><button id="notifbtn" hidden>Activer les notifications</button></div>
+  <div id="chatview">
+    <select id="conv" aria-label="Conversation"></select>
+    <div id="msgs" aria-live="polite"></div>
+    <form id="send" class="row"><input id="body" maxlength="2000" placeholder="Votre message" autocomplete="off" required><button class="main">Envoyer</button></form>
+  </div>
+  <div id="actview" hidden></div>
+</section>
+<div id="toast" role="status" hidden></div>
 <nav id="tabs"></nav>
 <div id="tabedit" class="row" hidden><input id="name" maxlength="40" aria-label="Nom de l’onglet"><button id="ren">Renommer</button><button id="rm">Supprimer l’onglet</button></div>
 <div id="addbox" class="row" hidden><button id="add" class="main">Ajouter fichiers, photos, vidéos</button><input id="file" type="file" multiple hidden><button id="addlink">Ajouter un lien</button></div>
@@ -103,7 +123,8 @@ async function load(){
   const session=ok(await sb.auth.getSession()).session;
   me=session?session.user.email.toLowerCase():'';
   admin=session?!!ok(await sb.rpc('is_admin')):false;
-  if(session)startPresence();else stopPresence();
+  if(session){startPresence();startLive()}else{stopPresence();stopLive()}
+  $('chatbtn').hidden=!session;
   $('online').hidden=!session;
   if(session){
     tabs=ok(await sb.from('tabs').select().order('created'));
@@ -172,6 +193,104 @@ function drawDocs(){
   }));
   if(!shown.length)$('list').append(el('p',!admin&&!tabs.length?'Aucun onglet ne vous est encore attribué. Contactez l’administrateur.':'Aucun document ici.'));
 }
+// ---------- Messagerie, activité, notifications ----------
+let live=null,conv='all',members=[],unread={},actNew=0,swReg=null,ids=new Set(),toastT=0,toastMode='chat',ctx=null,rt=0,seen={},first='';
+const nm=e=>e?e.split('@')[0]:'système';
+const hhmm=t=>new Date(t).toLocaleString('fr-FR',{day:'2-digit',month:'2-digit',hour:'2-digit',minute:'2-digit'});
+function loadSeen(){try{seen=JSON.parse(localStorage.getItem('seen:'+me)||'{}');first=localStorage.getItem('first:'+me);if(!first){first=new Date().toISOString();localStorage.setItem('first:'+me,first)}}catch(e){seen={};first=new Date().toISOString()}}
+function markSeen(c){seen[c]=new Date().toISOString();try{localStorage.setItem('seen:'+me,JSON.stringify(seen))}catch(e){}unread[c]=0;drawBadge()}
+const total=()=>Object.values(unread).reduce((a,b)=>a+b,0)+actNew;
+function drawBadge(){const n=total(),b=$('badge');b.textContent=n>99?'99+':n;b.hidden=!n;document.title=(n?'('+n+') ':'')+'LA BIBLE de DOUA'}
+function toast(t,mode){toastMode=mode||'chat';const x=$('toast');x.textContent=t;x.hidden=false;clearTimeout(toastT);toastT=setTimeout(()=>{x.hidden=true},5000)}
+function beep(){try{ctx=ctx||new(window.AudioContext||window.webkitAudioContext)();const o=ctx.createOscillator(),g=ctx.createGain();o.connect(g);g.connect(ctx.destination);o.frequency.value=880;g.gain.value=.05;o.start();o.stop(ctx.currentTime+.15)}catch(e){}}
+function notify(title,body,mode){
+  toast(title+' : '+body,mode);beep();try{navigator.vibrate&&navigator.vibrate(120)}catch(e){}
+  if(document.hidden&&'Notification' in window&&Notification.permission==='granted'){
+    try{swReg?swReg.showNotification(title,{body,tag:'bible'}):new Notification(title,{body})}catch(e){}
+  }
+}
+function drawConv(){
+  const s=$('conv');
+  s.replaceChildren(new Option('Général'+(unread.all?' ● '+unread.all:''),'all'),
+    ...members.filter(e=>e!==me).map(e=>new Option(nm(e)+' ('+e+')'+(unread[e]?' ● '+unread[e]:''),e)));
+  s.value=conv;
+}
+function addMsg(m){
+  if(ids.has(m.id))return;ids.add(m.id);
+  const d=el('div','','m'+(m.sender===me?' me':''));
+  d.append(el('small',(m.sender===me?'Vous':nm(m.sender))+' · '+hhmm(m.created)),document.createTextNode(m.body));
+  const box=$('msgs');box.append(d);box.scrollTop=box.scrollHeight;
+}
+async function openConv(){
+  ids=new Set();$('msgs').replaceChildren();
+  try{
+    let qy=sb.from('messages').select();
+    qy=conv==='all'?qy.is('recipient',null):qy.or('and(sender.eq."'+me+'",recipient.eq."'+conv+'"),and(sender.eq."'+conv+'",recipient.eq."'+me+'")');
+    ok(await qy.order('created',{ascending:false}).limit(100)).reverse().forEach(addMsg);
+    markSeen(conv);drawConv();
+  }catch(e){say('Erreur : '+e.message)}
+}
+function setMode(m){
+  $('chatview').hidden=m!=='chat';$('actview').hidden=m!=='act';
+  $('mode-chat').className=m==='chat'?'on':'';$('mode-act').className=m==='act'?'on':'';
+  if(m==='chat')openConv();else showAct();
+}
+async function showAct(){
+  try{
+    const r=ok(await sb.from('activity').select().order('created',{ascending:false}).limit(40));
+    $('actview').replaceChildren(...(r.length?r.map(a=>{const d=el('div','','act');d.append(document.createTextNode(nm(a.actor)+' '+a.action+' « '+a.detail+' »'),el('small',hhmm(a.created)));return d}):[el('p','Aucune activité pour le moment.')]));
+  }catch(e){$('actview').replaceChildren(el('p','Erreur : '+e.message))}
+  actNew=0;drawBadge();
+}
+function onMsg(m){
+  const c=m.recipient?(m.sender===me?m.recipient:m.sender):'all';
+  if(!$('chat').hidden&&!$('chatview').hidden&&conv===c){
+    addMsg(m);
+    if(m.sender!==me){markSeen(c);if(document.hidden)notify('💬 '+nm(m.sender),m.body.slice(0,80))}
+    return;
+  }
+  if(m.sender===me)return;
+  unread[c]=(unread[c]||0)+1;drawBadge();drawConv();
+  notify('💬 '+nm(m.sender)+(m.recipient?'':' (Général)'),m.body.slice(0,80));
+}
+function onAct(a){
+  if(a.actor===me)return;
+  actNew++;drawBadge();notify('📁 '+nm(a.actor),a.action+' « '+(a.detail||'')+' »','act');
+  if(!$('chat').hidden&&!$('actview').hidden)showAct();
+  clearTimeout(rt);rt=setTimeout(()=>{if(!document.querySelector('.pv')&&!$('add').disabled)load().catch(()=>{})},1000);
+}
+async function initChat(){
+  try{
+    members=ok(await sb.rpc('members')).map(r=>r.email.toLowerCase()).sort();
+    const rows=ok(await sb.from('messages').select('sender,recipient,created').neq('sender',me).order('created',{ascending:false}).limit(200));
+    unread={};
+    rows.forEach(r=>{const c=r.recipient?r.sender:'all';if(new Date(r.created)>new Date(seen[c]||first))unread[c]=(unread[c]||0)+1});
+    drawConv();drawBadge();
+  }catch(e){}
+}
+function startLive(){
+  if(live||!me)return;
+  loadSeen();
+  live=sb.channel('live')
+    .on('postgres_changes',{event:'INSERT',schema:'public',table:'messages'},p=>onMsg(p.new))
+    .on('postgres_changes',{event:'INSERT',schema:'public',table:'activity'},p=>onAct(p.new))
+    .subscribe();
+  initChat();
+}
+function stopLive(){if(live){sb.removeChannel(live);live=null}unread={};actNew=0;members=[];$('chat').hidden=true;drawBadge()}
+function drawNotifBtn(){$('notifbtn').hidden=!('Notification' in window)||Notification.permission!=='default'}
+$('chatbtn').onclick=()=>{const c=$('chat');c.hidden=!c.hidden;if(!c.hidden){drawNotifBtn();setMode('chat')}};
+$('mode-chat').onclick=()=>setMode('chat');$('mode-act').onclick=()=>setMode('act');
+$('conv').onchange=()=>{conv=$('conv').value;openConv()};
+$('notifbtn').onclick=async()=>{try{await Notification.requestPermission()}catch(e){}drawNotifBtn()};
+$('toast').onclick=()=>{$('toast').hidden=true;$('chat').hidden=false;setMode(toastMode)};
+$('send').onsubmit=async e=>{
+  e.preventDefault();const body=$('body').value.trim();if(!body)return;
+  try{const m=ok(await sb.from('messages').insert({sender:me,recipient:conv==='all'?null:conv,body}).select().single());$('body').value='';addMsg(m)}
+  catch(er){say('Erreur : '+er.message)}
+};
+if('serviceWorker' in navigator)navigator.serviceWorker.register('sw.js').then(()=>navigator.serviceWorker.ready).then(r=>{swReg=r}).catch(()=>{});
+
 function drawUsers(eds,rows){
   const L={view:'observer',download:'observer et télécharger',edit:'modifier'};
   $('utabs').replaceChildren(...tabs.map(t=>{
