@@ -1,0 +1,138 @@
+<!doctype html>
+<html lang="fr">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>LA BIBLE de DOUA</title>
+<style>
+:root{--bg:#eef1f4;--card:#fff;--fg:#17212e;--mut:#586575;--line:#cbd3dc;--ink:#24478f;--on:#fff}
+@media (prefers-color-scheme:dark){:root{--bg:#121722;--card:#1b2231;--fg:#e7ebf2;--mut:#9aa6b8;--line:#313b4f;--ink:#8fb0f5;--on:#0e1526;color-scheme:dark}}
+*{box-sizing:border-box}[hidden]{display:none!important}
+body{margin:0;background:var(--bg);color:var(--fg);font:16px/1.45 system-ui,sans-serif}
+main{max-width:720px;margin:auto;padding:20px 16px}
+header{display:flex;justify-content:space-between;align-items:center;gap:8px}h1{font:700 1.7rem Georgia,serif;margin:0}
+input,button,select,.btn{font:inherit;border:1px solid var(--line);border-radius:6px;background:var(--card);color:var(--fg);padding:9px 12px;max-width:100%}
+button,.btn{cursor:pointer;text-decoration:none;display:inline-block}
+.main{background:var(--ink);color:var(--on);border:0}
+#tabs{display:flex;gap:2px;overflow-x:auto;border-bottom:3px solid var(--ink);margin:16px 0 12px}
+#tabs button{white-space:nowrap;border-radius:8px 8px 0 0;border-bottom:0}#tabs .on{background:var(--ink);color:var(--on)}
+.row{display:flex;flex-wrap:wrap;gap:8px;margin-bottom:12px}.row input{flex:1;min-width:0}#q{width:100%;margin-bottom:12px}
+.doc{background:var(--card);border-left:6px solid var(--ink);border-radius:4px;padding:12px;margin-bottom:8px;overflow-wrap:anywhere}
+.doc small{display:block;color:var(--mut);margin-bottom:8px}.doc .row{margin:0}
+#msg{color:var(--mut);min-height:1.4em}
+</style>
+</head>
+<body>
+<main>
+<header><h1>LA BIBLE de DOUA</h1><button id="log">Connexion</button></header>
+<form id="login" class="row" hidden>
+  <input id="email" type="email" placeholder="Adresse e-mail" required autocomplete="username">
+  <input id="pass" type="password" placeholder="Mot de passe" required autocomplete="current-password">
+  <button class="main">Se connecter</button>
+</form>
+<nav id="tabs"></nav>
+<div id="tabedit" class="row" hidden><input id="name" maxlength="40" aria-label="Nom de l’onglet"><button id="ren">Renommer</button><button id="rm">Supprimer l’onglet</button></div>
+<div id="addbox" class="row" hidden><button id="add" class="main">Ajouter des fichiers</button><input id="file" type="file" multiple hidden><button id="addlink">Ajouter un lien</button></div>
+<form id="linkform" class="row" hidden><input id="ltitle" placeholder="Titre" required><input id="lurl" type="url" placeholder="https://…" required><button class="main">Enregistrer le lien</button></form>
+<p id="msg">Chargement…</p>
+<input id="q" type="search" placeholder="Rechercher un titre">
+<div id="list"></div>
+<section id="users" hidden>
+  <h2>Personnes autorisées à modifier</h2>
+  <form id="adduser" class="row"><input id="uemail" type="email" placeholder="Adresse e-mail" required><select id="urole"><option value="editor">Éditeur</option><option value="admin">Administrateur</option></select><button>Ajouter</button></form>
+  <div id="ulist"></div>
+</section>
+</main>
+<script src="https://cdn.jsdelivr.net/npm/@supabase/supabase-js@2.45.4/dist/umd/supabase.js"></script>
+<script>
+const sb=supabase.createClient('https://xavtgxynsypragunlgxl.supabase.co','sb_publishable_5K62lkbWtJHW1O2y1jHPFg_7cu8a7pF');
+const $=id=>document.getElementById(id);
+let tabs=[],docs=[],cur='',role=null,me='';
+const say=t=>$('msg').textContent=t;
+const el=(tag,text,cls)=>{const e=document.createElement(tag);if(text)e.textContent=text;if(cls)e.className=cls;return e};
+const fmt=n=>n<1024?n+' o':n<1048576?Math.round(n/1024)+' Ko':(n/1048576).toFixed(1)+' Mo';
+const ok=r=>{if(r.error)throw r.error;return r.data};
+async function run(fn,done){try{await fn();await load();say(done||'')}catch(e){say('Erreur : '+e.message)}}
+function confirmBtn(label,fn){const b=el('button',label);b.onclick=()=>{if(!b.dataset.sure){b.dataset.sure=1;b.textContent='Confirmer';return}fn()};return b}
+
+async function load(){
+  const session=ok(await sb.auth.getSession()).session;
+  me=session?session.user.email.toLowerCase():'';
+  role=session?ok(await sb.rpc('my_role')):null;
+  if(session){
+    tabs=ok(await sb.from('tabs').select().order('created'));
+    docs=ok(await sb.from('docs').select().order('created',{ascending:false}));
+  }else{tabs=[];docs=[]}
+  if(!tabs.some(t=>t.id===cur))cur='';
+  $('log').textContent='Déconnexion';$('log').hidden=!session;
+  $('login').hidden=!!session;$('q').hidden=!session;$('tabs').hidden=!session;
+  $('addbox').hidden=!role;if(!role)$('linkform').hidden=true;$('users').hidden=role!=='admin';
+  if(role==='admin')drawUsers(ok(await sb.from('editors').select().order('email')));
+  drawTabs();drawDocs();
+}
+function drawTabs(){
+  const b=[{id:'',name:'Tous'},...tabs].map(t=>{const x=el('button',t.name,t.id===cur?'on':'');x.onclick=()=>{cur=t.id;drawTabs();drawDocs()};return x});
+  if(role){const p=el('button','+ Onglet');p.onclick=()=>run(async()=>{cur=ok(await sb.from('tabs').insert({name:'Nouvel onglet'}).select().single()).id},'Onglet créé. Saisissez son nom puis « Renommer ».');b.push(p)}
+  $('tabs').replaceChildren(...b);
+  const t=tabs.find(t=>t.id===cur);$('tabedit').hidden=!(role&&t);
+  if(t){$('name').value=t.name;$('rm').textContent='Supprimer l’onglet';delete $('rm').dataset.sure}
+}
+function drawDocs(){
+  if(!me){$('list').replaceChildren(el('p','Connectez-vous pour accéder aux documents.'));return}
+  const q=$('q').value.toLowerCase();
+  const shown=docs.filter(d=>(!cur||d.tab_id===cur)&&d.title.toLowerCase().includes(q));
+  $('list').replaceChildren(...shown.map(d=>{
+    const card=el('div','','doc'),row=el('div','','row');
+    const when='ajouté le '+new Date(d.created).toLocaleDateString('fr-FR');
+    card.append(el('strong',d.title),el('small',d.url?'Lien, '+when:fmt(d.size)+', '+when),row);
+    const link=(text,dl)=>{const b=el('button',text);b.onclick=async()=>{
+      const w=dl?null:window.open('','_blank');if(w)w.opener=null;
+      try{const r=ok(await sb.storage.from('docs').createSignedUrl(d.path,120,dl?{download:d.title}:undefined));
+        if(w)w.location.href=r.signedUrl;else location.href=r.signedUrl}
+      catch(e){if(w)w.close();say('Erreur : '+e.message)}};return b};
+    if(d.url){if(/^https?:\/\//i.test(d.url)){const a=el('a','Ouvrir','btn');a.href=d.url;a.target='_blank';a.rel='noopener noreferrer';row.append(a)}}
+    else row.append(link('Ouvrir'),link('Télécharger',true));
+    if(role){
+      const s=el('select');s.setAttribute('aria-label','Onglet du document');
+      s.append(...[{id:'',name:'Sans onglet'},...tabs].map(t=>new Option(t.name,t.id)));s.value=d.tab_id||'';
+      s.onchange=()=>run(async()=>ok(await sb.from('docs').update({tab_id:s.value||null}).eq('id',d.id)));
+      row.append(s,confirmBtn('Supprimer',()=>run(async()=>{if(d.path)ok(await sb.storage.from('docs').remove([d.path]));ok(await sb.from('docs').delete().eq('id',d.id))})));
+    }
+    return card;
+  }));
+  if(!shown.length)$('list').append(el('p','Aucun document ici.'));
+}
+function drawUsers(list){
+  $('ulist').replaceChildren(...list.map(u=>{
+    const c=el('div',u.email+' ('+(u.role==='admin'?'administrateur':'éditeur')+') ','doc');
+    if(u.email!==me)c.append(confirmBtn('Retirer',()=>run(async()=>ok(await sb.from('editors').delete().eq('email',u.email)))));
+    return c;
+  }));
+}
+$('q').oninput=drawDocs;
+$('log').onclick=async()=>{if(me){await sb.auth.signOut();run(async()=>{})}else $('login').hidden=!$('login').hidden};
+$('login').onsubmit=e=>{e.preventDefault();run(async()=>{ok(await sb.auth.signInWithPassword({email:$('email').value,password:$('pass').value}));$('pass').value='';$('login').hidden=true})};
+$('adduser').onsubmit=e=>{e.preventDefault();run(async()=>{ok(await sb.from('editors').insert({email:$('uemail').value.trim().toLowerCase(),role:$('urole').value}));$('uemail').value=''},'Personne ajoutée.')};
+$('ren').onclick=()=>{const name=$('name').value.trim();if(name)run(async()=>ok(await sb.from('tabs').update({name}).eq('id',cur)),'Onglet renommé.')};
+$('rm').onclick=()=>{const b=$('rm');if(!b.dataset.sure){b.dataset.sure=1;b.textContent='Confirmer';return}run(async()=>ok(await sb.from('tabs').delete().eq('id',cur)))};
+$('add').onclick=()=>$('file').click();
+$('addlink').onclick=()=>{$('linkform').hidden=!$('linkform').hidden};
+$('linkform').onsubmit=e=>{e.preventDefault();let u=$('lurl').value.trim();if(!/^https?:\/\//i.test(u))u='https://'+u;run(async()=>{ok(await sb.from('docs').insert({title:$('ltitle').value.trim(),url:new URL(u).href,tab_id:cur||null}));$('ltitle').value='';$('lurl').value='';$('linkform').hidden=true},'Lien ajouté.')};
+$('file').onchange=async()=>{
+  const failed=[];$('add').disabled=true;
+  for(const f of [...$('file').files]){
+    say('Ajout de '+f.name+'…');
+    try{
+      const ext=f.name.includes('.')?'.'+f.name.split('.').pop().toLowerCase().replace(/[^a-z0-9]/g,''):'';
+      const path=crypto.randomUUID()+ext;
+      ok(await sb.storage.from('docs').upload(path,f));
+      ok(await sb.from('docs').insert({title:f.name,path,size:f.size,tab_id:cur||null}));
+    }catch(e){failed.push(f.name+' : '+e.message)}
+  }
+  $('file').value='';$('add').disabled=false;
+  run(async()=>{},failed.length?'Échec : '+failed.join(' ; '):'Ajout terminé.');
+};
+run(async()=>{});
+</script>
+</body>
+</html>
