@@ -39,23 +39,39 @@ fieldset{border:1px solid var(--line);border-radius:6px;margin:0 0 12px;padding:
 .act{padding:8px 0;border-bottom:1px solid var(--line);overflow-wrap:anywhere}.act small{display:block;color:var(--mut)}
 #actview{max-height:50vh;overflow-y:auto}
 #toast{position:fixed;left:12px;right:12px;top:calc(env(safe-area-inset-top,0px) + 10px);z-index:9;background:var(--ink);color:var(--on);padding:10px 14px;border-radius:8px;box-shadow:0 4px 14px rgba(0,0,0,.3);cursor:pointer;overflow-wrap:anywhere}
-.pv{margin-top:10px}.pv img,.pv video,.pv iframe{display:block;width:100%;max-height:70vh;border:0;border-radius:6px;background:#000;object-fit:contain}
+.pv{margin-top:10px}
+#account{background:var(--card);border:1px solid var(--line);border-radius:8px;padding:12px;margin-top:12px}
+#pwform,#e2e form,#acce2e form{display:flex;flex-direction:column;gap:8px;margin:8px 0}
+#e2e{margin:8px 0}#e2e small,#acce2e small{color:var(--mut);display:block}.pv img,.pv video,.pv iframe{display:block;width:100%;max-height:70vh;border:0;border-radius:6px;background:#000;object-fit:contain}
 .pv iframe{height:70vh;background:#fff}.pv audio{width:100%}
 </style>
 </head>
 <body>
 <main>
-<header><h1>LA BIBLE de DOUA</h1><div class="hb"><button id="chatbtn" hidden aria-label="Messages et activité">💬<span id="badge" hidden></span></button><button id="log">Connexion</button></div></header>
+<header><h1>LA BIBLE de DOUA</h1><div class="hb"><button id="acctbtn" hidden aria-label="Mon compte">⚙️</button><button id="chatbtn" hidden aria-label="Messages et activité">💬<span id="badge" hidden></span></button><button id="log">Connexion</button></div></header>
 <form id="login" class="row" hidden>
   <input id="email" type="email" placeholder="Adresse e-mail" required autocomplete="username">
   <input id="pass" type="password" placeholder="Mot de passe" required autocomplete="current-password">
   <button class="main">Se connecter</button>
+  <button type="button" id="forgot">Mot de passe oublié ?</button>
 </form>
+<section id="account" hidden>
+  <h2>Mon compte</h2>
+  <form id="pwform">
+    <input id="pw0" type="password" placeholder="Mot de passe actuel" autocomplete="current-password" required>
+    <input id="pw1" type="password" placeholder="Nouveau mot de passe (8 caractères minimum)" autocomplete="new-password" required minlength="8">
+    <input id="pw2" type="password" placeholder="Confirmez le nouveau mot de passe" autocomplete="new-password" required minlength="8">
+    <button class="main">Changer le mot de passe</button>
+  </form>
+  <h3>Messages privés chiffrés de bout en bout</h3>
+  <div id="acce2e"></div>
+</section>
 <div id="online" hidden></div>
 <section id="chat" hidden>
   <div class="row"><button id="mode-chat" class="on">Messages</button><button id="mode-act">Activité</button><button id="notifbtn" hidden>Activer les notifications</button></div>
   <div id="chatview">
     <select id="conv" aria-label="Conversation"></select>
+    <div id="e2e"></div>
     <div id="msgs" aria-live="polite"></div>
     <form id="send" class="row"><input id="body" maxlength="2000" placeholder="Votre message" autocomplete="off" required><button class="main">Envoyer</button></form>
   </div>
@@ -124,7 +140,7 @@ async function load(){
   me=session?session.user.email.toLowerCase():'';
   admin=session?!!ok(await sb.rpc('is_admin')):false;
   if(session){startPresence();startLive()}else{stopPresence();stopLive()}
-  $('chatbtn').hidden=!session;
+  $('chatbtn').hidden=!session;$('acctbtn').hidden=!session;if(!session)$('account').hidden=true;
   $('online').hidden=!session;
   if(session){
     tabs=ok(await sb.from('tabs').select().order('created'));
@@ -193,6 +209,147 @@ function drawDocs(){
   }));
   if(!shown.length)$('list').append(el('p',!admin&&!tabs.length?'Aucun onglet ne vous est encore attribué. Contactez l’administrateur.':'Aucun document ici.'));
 }
+// ---------- Chiffrement de bout en bout (messages privés) ----------
+const e2e={state:'',resetting:false,server:null};
+let myPriv=null,myPub=null;const kcache=new Map(),pubs=new Map();
+const TE=new TextEncoder(),TD=new TextDecoder();
+const b64=u=>btoa(String.fromCharCode(...new Uint8Array(u)));
+const unb64=t=>Uint8Array.from(atob(t),c=>c.charCodeAt(0));
+const aad=(a,b)=>TE.encode(a+'>'+b);
+const same=(a,b)=>!!a&&!!b&&a.x===b.x&&a.y===b.y;
+function idb(){return new Promise((res,rej)=>{const r=indexedDB.open('bible-e2e',1);r.onupgradeneeded=()=>r.result.createObjectStore('k');r.onsuccess=()=>res(r.result);r.onerror=()=>rej(r.error)})}
+async function idbGet(k){const d=await idb();return new Promise((res,rej)=>{const q=d.transaction('k').objectStore('k').get(k);q.onsuccess=()=>res(q.result);q.onerror=()=>rej(q.error)})}
+async function idbSet(k,v){const d=await idb();return new Promise((res,rej)=>{const t=d.transaction('k','readwrite');t.objectStore('k').put(v,k);t.oncomplete=res;t.onerror=()=>rej(t.error)})}
+async function idbDel(k){const d=await idb();return new Promise((res,rej)=>{const t=d.transaction('k','readwrite');t.objectStore('k').delete(k);t.oncomplete=res;t.onerror=()=>rej(t.error)})}
+async function pkey(pass,salt){
+  const base=await crypto.subtle.importKey('raw',TE.encode(pass),'PBKDF2',false,['deriveKey']);
+  return crypto.subtle.deriveKey({name:'PBKDF2',hash:'SHA-256',salt,iterations:600000},base,{name:'AES-GCM',length:256},false,['encrypt','decrypt']);
+}
+async function wrap(pass,text){
+  const salt=crypto.getRandomValues(new Uint8Array(16)),iv=crypto.getRandomValues(new Uint8Array(12));
+  const ct=await crypto.subtle.encrypt({name:'AES-GCM',iv},await pkey(pass,salt),TE.encode(text));
+  return JSON.stringify({s:b64(salt),i:b64(iv),c:b64(ct)});
+}
+async function unwrap(pass,w){
+  const o=JSON.parse(w);
+  return TD.decode(await crypto.subtle.decrypt({name:'AES-GCM',iv:unb64(o.i)},await pkey(pass,unb64(o.s)),unb64(o.c)));
+}
+async function adopt(privJwk,pubJwk){
+  myPriv=await crypto.subtle.importKey('jwk',privJwk,{name:'ECDH',namedCurve:'P-256'},false,['deriveBits']);
+  myPub=pubJwk;await idbSet('priv:'+me,{priv:myPriv,pub:myPub});
+  e2e.state='ready';kcache.clear();pubs.clear();
+}
+async function initE2E(){
+  myPriv=null;myPub=null;e2e.state='';e2e.server=null;
+  const row=ok(await sb.from('keys').select().eq('email',me).maybeSingle());
+  e2e.server=row;
+  if(!row){e2e.state='nokey';return}
+  try{const st=await idbGet('priv:'+me);if(st&&same(st.pub,row.pub)){myPriv=st.priv;myPub=st.pub;e2e.state='ready';return}}catch(e){}
+  e2e.state='locked';
+}
+async function createKeys(pass){
+  const kp=await crypto.subtle.generateKey({name:'ECDH',namedCurve:'P-256'},true,['deriveBits']);
+  const j=await crypto.subtle.exportKey('jwk',kp.publicKey),privJwk=await crypto.subtle.exportKey('jwk',kp.privateKey);
+  const pub={kty:j.kty,crv:j.crv,x:j.x,y:j.y};
+  ok(await sb.from('keys').upsert({email:me,pub}));
+  ok(await sb.from('key_backup').upsert({email:me,wrapped:await wrap(pass,JSON.stringify(privJwk))}));
+  e2e.server={email:me,pub};await adopt(privJwk,pub);
+}
+async function unlock(pass){
+  const r=ok(await sb.from('key_backup').select().eq('email',me).maybeSingle());
+  if(!r)throw new Error('sauvegarde de clé introuvable, réinitialisez le chiffrement');
+  const k=JSON.parse(await unwrap(pass,r.wrapped));
+  if(!same(k,e2e.server.pub))throw new Error('votre clé publique a été modifiée sur le serveur, réinitialisez le chiffrement');
+  await adopt(k,e2e.server.pub);
+}
+async function peerPub(email){const r=ok(await sb.from('keys').select().eq('email',email).maybeSingle());return r?r.pub:null}
+async function dmKey(pk){
+  const id=pk.x+pk.y;if(kcache.has(id))return kcache.get(id);
+  const pub=await crypto.subtle.importKey('jwk',pk,{name:'ECDH',namedCurve:'P-256'},false,[]);
+  const bits=await crypto.subtle.deriveBits({name:'ECDH',public:pub},myPriv,256);
+  const base=await crypto.subtle.importKey('raw',bits,'HKDF',false,['deriveKey']);
+  const k=await crypto.subtle.deriveKey({name:'HKDF',hash:'SHA-256',salt:new Uint8Array(32),info:TE.encode('bible-dm-v1')},base,{name:'AES-GCM',length:256},false,['encrypt','decrypt']);
+  kcache.set(id,k);return k;
+}
+async function encDM(peer,text){
+  let pk=pubs.get(peer);if(!pk){pk=await peerPub(peer);if(pk)pubs.set(peer,pk)}
+  if(!pk)throw new Error(nm(peer)+' n’a pas encore activé le chiffrement');
+  const iv=crypto.getRandomValues(new Uint8Array(12));
+  const ct=await crypto.subtle.encrypt({name:'AES-GCM',iv,additionalData:aad(me,peer)},await dmKey(pk),TE.encode(text));
+  return 'e2e1:'+b64(iv)+':'+b64(ct);
+}
+async function decDM(m){
+  if(e2e.state!=='ready')return '🔒 Message chiffré (déverrouillez le chiffrement pour le lire)';
+  try{
+    const peer=m.sender===me?m.recipient:m.sender;
+    let pk=pubs.get(peer);if(!pk){pk=await peerPub(peer);if(pk)pubs.set(peer,pk)}
+    if(!pk)throw new Error('clé introuvable');
+    const [,i,c]=m.body.split(':');
+    return TD.decode(await crypto.subtle.decrypt({name:'AES-GCM',iv:unb64(i),additionalData:aad(m.sender,m.recipient)},await dmKey(pk),unb64(c)));
+  }catch(e){return '🔒 Message chiffré illisible (clé modifiée ou message altéré)'}
+}
+async function fp(pk){
+  const a=[myPub.x+myPub.y,pk.x+pk.y].sort().join('|');
+  const h=new Uint8Array(await crypto.subtle.digest('SHA-256',TE.encode(a)));
+  return [...h].slice(0,10).map(b=>b.toString(16).padStart(2,'0')).join('').match(/.{4}/g).join(' ');
+}
+function e2eForm(mode,done){
+  const f=document.createElement('form'),p1=document.createElement('input');
+  p1.type='password';p1.autocomplete='off';p1.required=true;
+  p1.placeholder=mode==='create'?'Phrase de chiffrement (10 caractères minimum)':'Phrase de chiffrement';
+  f.append(p1);let p2;
+  if(mode==='create'){p2=document.createElement('input');p2.type='password';p2.autocomplete='off';p2.required=true;p2.placeholder='Confirmez la phrase';f.append(p2)}
+  const b=el('button',mode==='create'?'Activer le chiffrement':'Déverrouiller','main');b.type='submit';f.append(b);
+  f.onsubmit=async ev=>{
+    ev.preventDefault();b.disabled=true;
+    try{
+      if(mode==='create'){
+        if(p1.value.length<10)throw new Error('phrase trop courte (10 caractères minimum)');
+        if(p1.value!==p2.value)throw new Error('les deux phrases sont différentes');
+        say('Création des clés…');await createKeys(p1.value);
+      }else{say('Déverrouillage…');await unlock(p1.value)}
+      say('');e2e.resetting=false;await done();
+    }catch(er){say('Erreur : '+(er.name==='OperationError'?'phrase incorrecte':er.message));b.disabled=false}
+  };
+  return f;
+}
+async function drawE2E(){
+  const box=$('e2e'),snd=$('send');
+  if(conv==='all'){
+    box.replaceChildren(el('small','Salon Général : visible par tous les membres et par l’hébergeur, non chiffré de bout en bout. Pour un échange chiffré, choisissez une personne.'));
+    snd.hidden=false;$('body').maxLength=2000;return;
+  }
+  $('body').maxLength=1000;snd.hidden=true;
+  const again=()=>setMode('chat');
+  if(e2e.state===''){box.replaceChildren(el('small','Chiffrement indisponible : le script SQL du chiffrement n’a pas été exécuté.'));return}
+  if(e2e.state==='nokey'){box.replaceChildren(el('p','Les messages privés sont chiffrés de bout en bout. Choisissez une phrase de chiffrement : elle reste secrète et ne peut pas être récupérée si vous l’oubliez.'),e2eForm('create',again));return}
+  if(e2e.state==='locked'){box.replaceChildren(el('p','Entrez votre phrase de chiffrement pour lire et envoyer des messages privés.'),e2eForm('unlock',again));return}
+  let pk=null;try{pk=await peerPub(conv)}catch(e){}
+  if(!pk){box.replaceChildren(el('small',nm(conv)+' n’a pas encore activé le chiffrement : vous pourrez lui écrire dès qu’il l’aura fait.'));return}
+  pubs.set(conv,pk);
+  box.replaceChildren(el('small','🔒 Chiffré de bout en bout. Code de sécurité : '+await fp(pk)+'. Comparez-le à voix haute avec '+nm(conv)+' pour vous assurer qu’il n’y a pas d’intrus.'));
+  snd.hidden=false;
+}
+function drawAccE2E(){
+  const b=$('acce2e');
+  const st={ready:'Actif sur cet appareil.',locked:'Verrouillé sur cet appareil.',nokey:'Non activé.','':'Indisponible (script SQL du chiffrement à exécuter).'}[e2e.state];
+  const parts=[el('p',st)];
+  const after=()=>{drawAccE2E();if(!$('chat').hidden)setMode('chat')};
+  if(e2e.state==='nokey'||(e2e.resetting&&e2e.state!=='')){
+    if(e2e.resetting)parts.push(el('small','Réinitialiser crée de nouvelles clés : vos anciens messages privés ne pourront plus être lus.'));
+    parts.push(e2eForm('create',after));
+    if(e2e.resetting){const c=el('button','Annuler');c.onclick=()=>{e2e.resetting=false;drawAccE2E()};parts.push(c)}
+  }else if(e2e.state==='locked'){
+    parts.push(e2eForm('unlock',after));
+    const f=el('button','J’ai oublié ma phrase');f.onclick=()=>{e2e.resetting=true;drawAccE2E()};parts.push(f);
+  }else if(e2e.state==='ready'){
+    const o=el('button','Oublier cet appareil');
+    o.onclick=async()=>{try{await idbDel('priv:'+me)}catch(e){}myPriv=null;myPub=null;kcache.clear();e2e.state='locked';drawAccE2E()};
+    parts.push(o,confirmBtn('Réinitialiser le chiffrement',()=>{e2e.resetting=true;drawAccE2E()}));
+  }
+  b.replaceChildren(...parts);
+}
+
 // ---------- Messagerie, activité, notifications ----------
 let live=null,conv='all',members=[],unread={},actNew=0,swReg=null,ids=new Set(),toastT=0,toastMode='chat',ctx=null,rt=0,seen={},first='';
 const nm=e=>e?e.split('@')[0]:'système';
@@ -215,18 +372,21 @@ function drawConv(){
     ...members.filter(e=>e!==me).map(e=>new Option(nm(e)+' ('+e+')'+(unread[e]?' ● '+unread[e]:''),e)));
   s.value=conv;
 }
-function addMsg(m){
+async function addMsg(m){
   if(ids.has(m.id))return;ids.add(m.id);
+  const text=typeof m.body==='string'&&m.body.startsWith('e2e1:')?await decDM(m):m.body;
   const d=el('div','','m'+(m.sender===me?' me':''));
-  d.append(el('small',(m.sender===me?'Vous':nm(m.sender))+' · '+hhmm(m.created)),document.createTextNode(m.body));
+  d.append(el('small',(m.sender===me?'Vous':nm(m.sender))+' · '+hhmm(m.created)),document.createTextNode(text));
   const box=$('msgs');box.append(d);box.scrollTop=box.scrollHeight;
 }
 async function openConv(){
   ids=new Set();$('msgs').replaceChildren();
+  await drawE2E();
   try{
     let qy=sb.from('messages').select();
     qy=conv==='all'?qy.is('recipient',null):qy.or('and(sender.eq."'+me+'",recipient.eq."'+conv+'"),and(sender.eq."'+conv+'",recipient.eq."'+me+'")');
-    ok(await qy.order('created',{ascending:false}).limit(100)).reverse().forEach(addMsg);
+    const list=ok(await qy.order('created',{ascending:false}).limit(100)).reverse();
+    for(const m of list)await addMsg(m);
     markSeen(conv);drawConv();
   }catch(e){say('Erreur : '+e.message)}
 }
@@ -242,16 +402,17 @@ async function showAct(){
   }catch(e){$('actview').replaceChildren(el('p','Erreur : '+e.message))}
   actNew=0;drawBadge();
 }
-function onMsg(m){
+async function onMsg(m){
   const c=m.recipient?(m.sender===me?m.recipient:m.sender):'all';
+  const preview=m.recipient?'Nouveau message privé':m.body.slice(0,80);
   if(!$('chat').hidden&&!$('chatview').hidden&&conv===c){
-    addMsg(m);
-    if(m.sender!==me){markSeen(c);if(document.hidden)notify('💬 '+nm(m.sender),m.body.slice(0,80))}
+    await addMsg(m);
+    if(m.sender!==me){markSeen(c);if(document.hidden)notify('💬 '+nm(m.sender),preview)}
     return;
   }
   if(m.sender===me)return;
   unread[c]=(unread[c]||0)+1;drawBadge();drawConv();
-  notify('💬 '+nm(m.sender)+(m.recipient?'':' (Général)'),m.body.slice(0,80));
+  notify('💬 '+nm(m.sender)+(m.recipient?'':' (Général)'),preview);
 }
 function onAct(a){
   if(a.actor===me)return;
@@ -260,6 +421,7 @@ function onAct(a){
   clearTimeout(rt);rt=setTimeout(()=>{if(!document.querySelector('.pv')&&!$('add').disabled)load().catch(()=>{})},1000);
 }
 async function initChat(){
+  try{await initE2E()}catch(e){}
   try{
     members=ok(await sb.rpc('members')).map(r=>r.email.toLowerCase()).sort();
     const rows=ok(await sb.from('messages').select('sender,recipient,created').neq('sender',me).order('created',{ascending:false}).limit(200));
@@ -277,7 +439,7 @@ function startLive(){
     .subscribe();
   initChat();
 }
-function stopLive(){if(live){sb.removeChannel(live);live=null}unread={};actNew=0;members=[];$('chat').hidden=true;drawBadge()}
+function stopLive(){if(live){sb.removeChannel(live);live=null}unread={};actNew=0;members=[];$('chat').hidden=true;drawBadge();myPriv=null;myPub=null;kcache.clear();pubs.clear();e2e.state='';e2e.server=null;e2e.resetting=false}
 function drawNotifBtn(){$('notifbtn').hidden=!('Notification' in window)||Notification.permission!=='default'}
 $('chatbtn').onclick=()=>{const c=$('chat');c.hidden=!c.hidden;if(!c.hidden){drawNotifBtn();setMode('chat')}};
 $('mode-chat').onclick=()=>setMode('chat');$('mode-act').onclick=()=>setMode('act');
@@ -285,9 +447,16 @@ $('conv').onchange=()=>{conv=$('conv').value;openConv()};
 $('notifbtn').onclick=async()=>{try{await Notification.requestPermission()}catch(e){}drawNotifBtn()};
 $('toast').onclick=()=>{$('toast').hidden=true;$('chat').hidden=false;setMode(toastMode)};
 $('send').onsubmit=async e=>{
-  e.preventDefault();const body=$('body').value.trim();if(!body)return;
-  try{const m=ok(await sb.from('messages').insert({sender:me,recipient:conv==='all'?null:conv,body}).select().single());$('body').value='';addMsg(m)}
-  catch(er){say('Erreur : '+er.message)}
+  e.preventDefault();const text=$('body').value.trim();if(!text)return;
+  try{
+    let body=text;
+    if(conv!=='all'){
+      if(e2e.state!=='ready')throw new Error('déverrouillez d’abord le chiffrement');
+      body=await encDM(conv,text);
+    }
+    const m=ok(await sb.from('messages').insert({sender:me,recipient:conv==='all'?null:conv,body}).select().single());
+    $('body').value='';await addMsg(m);
+  }catch(er){say('Erreur : '+er.message)}
 };
 if('serviceWorker' in navigator)navigator.serviceWorker.register('sw.js').then(()=>navigator.serviceWorker.ready).then(r=>{swReg=r}).catch(()=>{});
 
@@ -360,6 +529,27 @@ $('file').onchange=async()=>{
   $('file').value='';$('add').disabled=false;
   run(async()=>{},failed.length?'Échec : '+failed.join(' ; '):'Ajout terminé.');
 };
+let recovery=false;
+$('acctbtn').onclick=()=>{const a=$('account');a.hidden=!a.hidden;if(!a.hidden)drawAccE2E()};
+$('forgot').onclick=()=>run(async()=>{
+  const em=$('email').value.trim();if(!em)throw new Error('saisissez d’abord votre adresse e-mail');
+  ok(await sb.auth.resetPasswordForEmail(em,{redirectTo:location.origin+location.pathname}));
+},'Un e-mail de réinitialisation vous a été envoyé.');
+$('pwform').onsubmit=e=>{e.preventDefault();run(async()=>{
+  const a=$('pw1').value;
+  if(a.length<8)throw new Error('8 caractères minimum');
+  if(a!==$('pw2').value)throw new Error('les deux mots de passe sont différents');
+  if(!recovery){
+    const r=await sb.auth.signInWithPassword({email:me,password:$('pw0').value});
+    if(r.error)throw new Error('mot de passe actuel incorrect');
+  }
+  ok(await sb.auth.updateUser({password:a}));
+  recovery=false;$('pw0').hidden=false;$('pw0').required=true;
+  $('pw0').value=$('pw1').value=$('pw2').value='';
+},'Mot de passe modifié.')};
+sb.auth.onAuthStateChange(ev=>{
+  if(ev==='PASSWORD_RECOVERY'){recovery=true;$('pw0').hidden=true;$('pw0').required=false;$('account').hidden=false;say('Choisissez votre nouveau mot de passe.')}
+});
 run(async()=>{});
 </script>
 </body>
