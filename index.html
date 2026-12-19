@@ -26,6 +26,9 @@ button,.btn{cursor:pointer;text-decoration:none;display:inline-block}
 .thumb{position:relative;margin:8px 0;border-radius:6px;overflow:hidden;background:#000}
 .thumb img,.thumb video{display:block;width:100%;max-height:280px;object-fit:cover}.thumb video{object-fit:contain}
 .wm{position:absolute;left:8px;top:6px;right:8px;font-size:.7rem;color:#fff;opacity:.55;text-shadow:0 1px 3px rgba(0,0,0,.9);pointer-events:none;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+fieldset{border:1px solid var(--line);border-radius:6px;margin:0 0 12px;padding:8px 12px}legend{color:var(--mut);font-size:.9rem}
+.trow{display:flex;flex-wrap:wrap;align-items:center;justify-content:space-between;gap:6px;margin:6px 0}
+.trow label{display:inline-flex;align-items:center;gap:8px}.trow input{width:20px;height:20px;padding:0}
 .pv{margin-top:10px}.pv img,.pv video,.pv iframe{display:block;width:100%;max-height:70vh;border:0;border-radius:6px;background:#000;object-fit:contain}
 .pv iframe{height:70vh;background:#fff}.pv audio{width:100%}
 </style>
@@ -48,8 +51,13 @@ button,.btn{cursor:pointer;text-decoration:none;display:inline-block}
 <input id="q" type="search" placeholder="Rechercher un titre">
 <div id="list"></div>
 <section id="users" hidden>
-  <h2>Personnes autorisées à modifier</h2>
-  <form id="adduser" class="row"><input id="uemail" type="email" placeholder="Adresse e-mail" required><select id="urole"><option value="editor">Éditeur</option><option value="admin">Administrateur</option></select><button>Ajouter</button></form>
+  <h2>Personnes et droits</h2>
+  <form id="adduser">
+    <div class="row"><input id="uemail" type="email" placeholder="Adresse e-mail" required>
+    <select id="urole" aria-label="Type d’accès"><option value="tabs">Accès par onglet</option><option value="admin">Administrateur (tout)</option></select></div>
+    <fieldset id="utabswrap"><legend>Onglets accessibles et droits</legend><div id="utabs"></div></fieldset>
+    <button class="main">Enregistrer les droits</button>
+  </form>
   <div id="ulist"></div>
 </section>
 </main>
@@ -57,15 +65,19 @@ button,.btn{cursor:pointer;text-decoration:none;display:inline-block}
 <script>
 const sb=supabase.createClient('https://xavtgxynsypragunlgxl.supabase.co','sb_publishable_5K62lkbWtJHW1O2y1jHPFg_7cu8a7pF');
 const $=id=>document.getElementById(id);
-let tabs=[],docs=[],cur='',role=null,me='';
+let tabs=[],docs=[],cur='',admin=false,acc={},me='';
 const say=t=>$('msg').textContent=t;
 const el=(tag,text,cls)=>{const e=document.createElement(tag);if(text)e.textContent=text;if(cls)e.className=cls;return e};
 const fmt=n=>n<1024?n+' o':n<1048576?Math.round(n/1024)+' Ko':(n/1048576).toFixed(1)+' Mo';
 const kind=n=>{const e=(n.split('.').pop()||'').toLowerCase();return /^(jpe?g|png|gif|webp|avif|bmp|heic)$/.test(e)?'img':/^(mp4|webm|mov|m4v|ogv)$/.test(e)?'video':/^(mp3|wav|ogg|m4a|aac)$/.test(e)?'audio':e==='pdf'?'pdf':''};
+const RANK={view:1,download:2,edit:3};
+const lvl=t=>admin?'edit':(acc[t]||'');
+const can=(t,need)=>t?(RANK[lvl(t)]||0)>=RANK[need]:admin;
+const ca=()=>cur?can(cur,'edit'):admin;
 const LIMIT=1073741824;
 const usage=()=>docs.reduce((n,d)=>n+(d.path?d.size||0:0),0);
 function drawQuota(){
-  const q=$('quota');q.hidden=!role;if(!role)return;
+  const q=$('quota');q.hidden=!ca();if(!ca())return;
   const u=usage(),pr=document.createElement('progress');pr.max=LIMIT;pr.value=Math.min(u,LIMIT);
   q.replaceChildren(el('div','Espace utilisé : '+fmt(u)+' sur 1 Go ('+Math.round(u*100/LIMIT)+' %)'),pr);
 }
@@ -90,29 +102,31 @@ function confirmBtn(label,fn){const b=el('button',label);b.onclick=()=>{if(!b.da
 async function load(){
   const session=ok(await sb.auth.getSession()).session;
   me=session?session.user.email.toLowerCase():'';
-  role=session?ok(await sb.rpc('my_role')):null;
+  admin=session?!!ok(await sb.rpc('is_admin')):false;
   if(session)startPresence();else stopPresence();
   $('online').hidden=!session;
   if(session){
     tabs=ok(await sb.from('tabs').select().order('created'));
     docs=ok(await sb.from('docs').select().order('created',{ascending:false}));
+    acc={};if(!admin)ok(await sb.from('access').select().eq('email',me)).forEach(r=>{acc[r.tab_id]=r.level});
     try{
       const need=docs.filter(d=>d.path&&(kind(d.path)==='img'||kind(d.path)==='video')&&!urls[d.path]).map(d=>d.path);
       if(need.length)ok(await sb.storage.from('docs').createSignedUrls(need,3600)).forEach(x=>{if(x.signedUrl)urls[x.path]=x.signedUrl});
     }catch(e){}
-  }else{tabs=[];docs=[];urls={}}
+  }else{tabs=[];docs=[];urls={};acc={}}
   if(!tabs.some(t=>t.id===cur))cur='';
   $('log').textContent='Déconnexion';$('log').hidden=!session;
   $('login').hidden=!!session;$('q').hidden=!session;$('tabs').hidden=!session;
-  $('addbox').hidden=!role;if(!role)$('linkform').hidden=true;$('users').hidden=role!=='admin';
-  if(role==='admin')drawUsers(ok(await sb.from('editors').select().order('email')));
+  $('users').hidden=!admin;
+  if(admin)drawUsers(ok(await sb.from('editors').select()),ok(await sb.from('access').select()));
   drawTabs();drawDocs();drawQuota();
 }
 function drawTabs(){
   const b=[{id:'',name:'Tous'},...tabs].map(t=>{const x=el('button',t.name,t.id===cur?'on':'');x.onclick=()=>{cur=t.id;drawTabs();drawDocs()};return x});
-  if(role){const p=el('button','+ Onglet');p.onclick=()=>run(async()=>{cur=ok(await sb.from('tabs').insert({name:'Nouvel onglet'}).select().single()).id},'Onglet créé. Saisissez son nom puis « Renommer ».');b.push(p)}
+  if(admin){const p=el('button','+ Onglet');p.onclick=()=>run(async()=>{cur=ok(await sb.from('tabs').insert({name:'Nouvel onglet'}).select().single()).id},'Onglet créé. Saisissez son nom puis « Renommer ».');b.push(p)}
   $('tabs').replaceChildren(...b);
-  const t=tabs.find(t=>t.id===cur);$('tabedit').hidden=!(role&&t);
+  const t=tabs.find(t=>t.id===cur);$('tabedit').hidden=!(admin&&t);
+  $('addbox').hidden=!ca();if(!ca())$('linkform').hidden=true;drawQuota();
   if(t){$('name').value=t.name;$('rm').textContent='Supprimer l’onglet';delete $('rm').dataset.sure}
 }
 function drawDocs(){
@@ -126,8 +140,8 @@ function drawDocs(){
     const k=d.path?kind(d.path):'',u=urls[d.path],media=!!u&&(k==='img'||k==='video');
     if(media){
       const th=el('div','','thumb');let m;
-      if(k==='img'){m=el('img');m.alt=d.title;m.loading='lazy';m.src=u;m.style.cursor='zoom-in';m.onclick=()=>window.open(u,'_blank','noopener')}
-      else{m=el('video');m.controls=true;m.playsInline=true;m.preload='metadata';m.src=u+'#t=0.1'}
+      if(k==='img'){m=el('img');m.alt=d.title;m.loading='lazy';m.src=u;if(can(d.tab_id,'download')){m.style.cursor='zoom-in';m.onclick=()=>window.open(u,'_blank','noopener')}}
+      else{m=el('video');m.controls=true;m.playsInline=true;m.preload='metadata';if(!can(d.tab_id,'download'))m.controlsList='nodownload';m.src=u+'#t=0.1'}
       th.append(m,el('span',d.title,'wm'));
       card.append(th,info,row);
     }else card.append(el('strong',d.title),info,row);
@@ -137,7 +151,7 @@ function drawDocs(){
         if(w)w.location.href=r.signedUrl;else location.href=r.signedUrl}
       catch(e){if(w)w.close();say('Erreur : '+e.message)}};return b};
     if(d.url){if(/^https?:\/\//i.test(d.url)){const a=el('a','Ouvrir','btn');a.href=d.url;a.target='_blank';a.rel='noopener noreferrer';row.append(a)}}
-    else row.append(link('Ouvrir'),link('Télécharger',true));
+    else if(can(d.tab_id,'download'))row.append(link('Ouvrir'),link('Télécharger',true));
     if(k&&!media){const pv=el('button','Aperçu');pv.onclick=async()=>{
       const old=card.querySelector('.pv');if(old){old.remove();return}
       try{const u=ok(await sb.storage.from('docs').createSignedUrl(d.path,600)).signedUrl;
@@ -148,27 +162,64 @@ function drawDocs(){
         else{m=el('iframe');m.title=d.title}
         m.src=u;box.append(m);card.append(box)}
       catch(e){say('Erreur : '+e.message)}};row.append(pv)}
-    if(role){
+    if(can(d.tab_id,'edit')){
       const s=el('select');s.setAttribute('aria-label','Onglet du document');
-      s.append(...[{id:'',name:'Sans onglet'},...tabs].map(t=>new Option(t.name,t.id)));s.value=d.tab_id||'';
+      s.append(...(admin?[{id:'',name:'Sans onglet'},...tabs]:tabs.filter(t=>can(t.id,'edit'))).map(t=>new Option(t.name,t.id)));s.value=d.tab_id||'';
       s.onchange=()=>run(async()=>ok(await sb.from('docs').update({tab_id:s.value||null}).eq('id',d.id)));
       row.append(s,confirmBtn('Supprimer',()=>run(async()=>{if(d.path)ok(await sb.storage.from('docs').remove([d.path]));ok(await sb.from('docs').delete().eq('id',d.id))})));
     }
     return card;
   }));
-  if(!shown.length)$('list').append(el('p','Aucun document ici.'));
+  if(!shown.length)$('list').append(el('p',!admin&&!tabs.length?'Aucun onglet ne vous est encore attribué. Contactez l’administrateur.':'Aucun document ici.'));
 }
-function drawUsers(list){
-  $('ulist').replaceChildren(...list.map(u=>{
-    const c=el('div',u.email+' ('+(u.role==='admin'?'administrateur':'éditeur')+') ','doc');
-    if(u.email!==me)c.append(confirmBtn('Retirer',()=>run(async()=>ok(await sb.from('editors').delete().eq('email',u.email)))));
-    return c;
-  }));
+function drawUsers(eds,rows){
+  const L={view:'observer',download:'observer et télécharger',edit:'modifier'};
+  $('utabs').replaceChildren(...tabs.map(t=>{
+    const r=el('div','','trow'),l=el('label'),c=document.createElement('input');c.type='checkbox';c.value=t.id;
+    l.append(c,document.createTextNode(t.name));
+    const sel=el('select');sel.setAttribute('aria-label','Droits sur '+t.name);
+    Object.keys(L).forEach(k=>sel.append(new Option(L[k],k)));
+    r.append(l,sel);return r}));
+  const by={};
+  eds.filter(e=>e.role==='admin').forEach(e=>{by[e.email.toLowerCase()]={admin:true,tabs:[]}});
+  rows.forEach(r=>{(by[r.email]=by[r.email]||{admin:false,tabs:[]}).tabs.push(r)});
+  $('ulist').replaceChildren(...Object.keys(by).sort().map(em=>{
+    const u=by[em],c=el('div','','doc');
+    c.append(el('strong',em+(em===me?' (vous)':'')),
+      el('small',u.admin?'Administrateur : accès complet':u.tabs.map(r=>((tabs.find(t=>t.id===r.tab_id)||{}).name||'?')+' : '+L[r.level]).join(' · ')));
+    if(em!==me){
+      const row=el('div','','row'),ed=el('button','Modifier');
+      ed.onclick=()=>{
+        $('uemail').value=em;$('urole').value=u.admin?'admin':'tabs';$('utabswrap').hidden=u.admin;
+        document.querySelectorAll('#utabs .trow').forEach(r=>{
+          const i=r.querySelector('input'),f=u.tabs.find(x=>String(x.tab_id)===i.value);
+          i.checked=!!f;r.querySelector('select').value=f?f.level:'view'});
+        $('adduser').scrollIntoView()};
+      row.append(ed,confirmBtn('Retirer',()=>run(async()=>{
+        ok(await sb.from('access').delete().eq('email',em));
+        ok(await sb.from('editors').delete().ilike('email',em))},'Personne retirée.')));
+      c.append(row)}
+    return c}));
 }
 $('q').oninput=drawDocs;
 $('log').onclick=async()=>{if(me){await sb.auth.signOut();run(async()=>{})}else $('login').hidden=!$('login').hidden};
 $('login').onsubmit=e=>{e.preventDefault();run(async()=>{ok(await sb.auth.signInWithPassword({email:$('email').value,password:$('pass').value}));$('pass').value='';$('login').hidden=true})};
-$('adduser').onsubmit=e=>{e.preventDefault();run(async()=>{ok(await sb.from('editors').insert({email:$('uemail').value.trim().toLowerCase(),role:$('urole').value}));$('uemail').value=''},'Personne ajoutée.')};
+$('urole').onchange=()=>{$('utabswrap').hidden=$('urole').value==='admin'};
+$('adduser').onsubmit=e=>{e.preventDefault();run(async()=>{
+  const em=$('uemail').value.trim().toLowerCase();
+  if(em===me)throw new Error('vous ne pouvez pas modifier vos propres droits');
+  let list=[];
+  if($('urole').value==='tabs'){
+    list=[...document.querySelectorAll('#utabs .trow')].filter(r=>r.querySelector('input').checked)
+      .map(r=>({email:em,tab_id:r.querySelector('input').value,level:r.querySelector('select').value}));
+    if(!list.length)throw new Error('cochez au moins un onglet');
+  }
+  ok(await sb.from('access').delete().eq('email',em));
+  ok(await sb.from('editors').delete().ilike('email',em));
+  if($('urole').value==='admin')ok(await sb.from('editors').insert({email:em,role:'admin'}));
+  else ok(await sb.from('access').insert(list));
+  $('uemail').value='';
+},'Droits enregistrés.')};
 $('ren').onclick=()=>{const name=$('name').value.trim();if(name)run(async()=>ok(await sb.from('tabs').update({name}).eq('id',cur)),'Onglet renommé.')};
 $('rm').onclick=()=>{const b=$('rm');if(!b.dataset.sure){b.dataset.sure=1;b.textContent='Confirmer';return}run(async()=>ok(await sb.from('tabs').delete().eq('id',cur)))};
 $('add').onclick=()=>$('file').click();
