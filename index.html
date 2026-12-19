@@ -20,6 +20,10 @@ button,.btn{cursor:pointer;text-decoration:none;display:inline-block}
 .doc{background:var(--card);border-left:6px solid var(--ink);border-radius:4px;padding:12px;margin-bottom:8px;overflow-wrap:anywhere}
 .doc small{display:block;color:var(--mut);margin-bottom:8px}.doc .row{margin:0}
 #msg{color:var(--mut);min-height:1.4em}
+#online{margin-top:10px;color:var(--mut);font-size:.9rem;overflow-wrap:anywhere}
+.dot{display:inline-block;width:9px;height:9px;border-radius:50%;background:#2e9e4f;margin-right:6px}
+.pv{margin-top:10px}.pv img,.pv video,.pv iframe{display:block;width:100%;max-height:70vh;border:0;border-radius:6px;background:#000;object-fit:contain}
+.pv iframe{height:70vh;background:#fff}.pv audio{width:100%}
 </style>
 </head>
 <body>
@@ -30,9 +34,10 @@ button,.btn{cursor:pointer;text-decoration:none;display:inline-block}
   <input id="pass" type="password" placeholder="Mot de passe" required autocomplete="current-password">
   <button class="main">Se connecter</button>
 </form>
+<div id="online" hidden></div>
 <nav id="tabs"></nav>
 <div id="tabedit" class="row" hidden><input id="name" maxlength="40" aria-label="Nom de l’onglet"><button id="ren">Renommer</button><button id="rm">Supprimer l’onglet</button></div>
-<div id="addbox" class="row" hidden><button id="add" class="main">Ajouter des fichiers</button><input id="file" type="file" multiple hidden><button id="addlink">Ajouter un lien</button></div>
+<div id="addbox" class="row" hidden><button id="add" class="main">Ajouter fichiers, photos, vidéos</button><input id="file" type="file" multiple hidden><button id="addlink">Ajouter un lien</button></div>
 <form id="linkform" class="row" hidden><input id="ltitle" placeholder="Titre" required><input id="lurl" type="url" placeholder="https://…" required><button class="main">Enregistrer le lien</button></form>
 <p id="msg">Chargement…</p>
 <input id="q" type="search" placeholder="Rechercher un titre">
@@ -51,6 +56,21 @@ let tabs=[],docs=[],cur='',role=null,me='';
 const say=t=>$('msg').textContent=t;
 const el=(tag,text,cls)=>{const e=document.createElement(tag);if(text)e.textContent=text;if(cls)e.className=cls;return e};
 const fmt=n=>n<1024?n+' o':n<1048576?Math.round(n/1024)+' Ko':(n/1048576).toFixed(1)+' Mo';
+const kind=n=>{const e=(n.split('.').pop()||'').toLowerCase();return /^(jpe?g|png|gif|webp|avif|bmp|heic)$/.test(e)?'img':/^(mp4|webm|mov|m4v|ogv)$/.test(e)?'video':/^(mp3|wav|ogg|m4a|aac)$/.test(e)?'audio':e==='pdf'?'pdf':''};
+let chan=null;
+function drawOnline(list){
+  const box=$('online');
+  if(!list.length){box.replaceChildren();return}
+  const t=el('span','En ligne ('+list.length+') : '+list.map(e=>e===me?e+' (vous)':e).join(', '));
+  box.replaceChildren(el('span','','dot'),t);
+}
+function startPresence(){
+  if(chan||!me)return;
+  chan=sb.channel('bible-online',{config:{presence:{key:me}}});
+  chan.on('presence',{event:'sync'},()=>drawOnline(Object.keys(chan.presenceState()).sort()));
+  chan.subscribe(async st=>{if(st==='SUBSCRIBED')await chan.track({email:me})});
+}
+function stopPresence(){if(chan){sb.removeChannel(chan);chan=null}drawOnline([])}
 const ok=r=>{if(r.error)throw r.error;return r.data};
 async function run(fn,done){try{await fn();await load();say(done||'')}catch(e){say('Erreur : '+e.message)}}
 function confirmBtn(label,fn){const b=el('button',label);b.onclick=()=>{if(!b.dataset.sure){b.dataset.sure=1;b.textContent='Confirmer';return}fn()};return b}
@@ -59,6 +79,8 @@ async function load(){
   const session=ok(await sb.auth.getSession()).session;
   me=session?session.user.email.toLowerCase():'';
   role=session?ok(await sb.rpc('my_role')):null;
+  if(session)startPresence();else stopPresence();
+  $('online').hidden=!session;
   if(session){
     tabs=ok(await sb.from('tabs').select().order('created'));
     docs=ok(await sb.from('docs').select().order('created',{ascending:false}));
@@ -92,6 +114,17 @@ function drawDocs(){
       catch(e){if(w)w.close();say('Erreur : '+e.message)}};return b};
     if(d.url){if(/^https?:\/\//i.test(d.url)){const a=el('a','Ouvrir','btn');a.href=d.url;a.target='_blank';a.rel='noopener noreferrer';row.append(a)}}
     else row.append(link('Ouvrir'),link('Télécharger',true));
+    const k=d.path?kind(d.path):'';
+    if(k){const pv=el('button','Aperçu');pv.onclick=async()=>{
+      const old=card.querySelector('.pv');if(old){old.remove();return}
+      try{const u=ok(await sb.storage.from('docs').createSignedUrl(d.path,600)).signedUrl;
+        const box=el('div','','pv');let m;
+        if(k==='img'){m=el('img');m.alt=d.title}
+        else if(k==='video'){m=el('video');m.controls=true;m.playsInline=true}
+        else if(k==='audio'){m=el('audio');m.controls=true}
+        else{m=el('iframe');m.title=d.title}
+        m.src=u;box.append(m);card.append(box)}
+      catch(e){say('Erreur : '+e.message)}};row.append(pv)}
     if(role){
       const s=el('select');s.setAttribute('aria-label','Onglet du document');
       s.append(...[{id:'',name:'Sans onglet'},...tabs].map(t=>new Option(t.name,t.id)));s.value=d.tab_id||'';
@@ -123,6 +156,7 @@ $('file').onchange=async()=>{
   for(const f of [...$('file').files]){
     say('Ajout de '+f.name+'…');
     try{
+      if(f.size>50*1048576)throw new Error('fichier de plus de 50 Mo');
       const ext=f.name.includes('.')?'.'+f.name.split('.').pop().toLowerCase().replace(/[^a-z0-9]/g,''):'';
       const path=crypto.randomUUID()+ext;
       ok(await sb.storage.from('docs').upload(path,f));
